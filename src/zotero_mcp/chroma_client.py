@@ -42,6 +42,13 @@ except ImportError as e:
 logger = logging.getLogger(__name__)
 
 
+MODEL_RECORD_FILE = "zotero-mcp-embedding-model.json"
+
+
+class EmbeddingModelMismatchError(RuntimeError):
+    """The configured embedding model does not match the persisted collection."""
+
+
 class ChromaClient:
     """ChromaDB client for Zotero semantic search."""
 
@@ -91,52 +98,27 @@ class ChromaClient:
             self.embedding_function = self._create_embedding_function()
 
             # Get or create collection with the configured embedding function.
-            # If the user switched embedding models, the persisted collection
-            # will have stale config.  Detect the mismatch and drop/recreate.
+            # [fail-closed model check] ChromaDB 1.x does not reliably persist
+            # which model built a collection (indexes created through the
+            # legacy path store only {'type': 'legacy'}), so a changed
+            # model_name used to go unnoticed and mix incompatible vectors.
+            # The model is recorded in MODEL_RECORD_FILE inside the persist
+            # directory; a mismatch refuses to open the collection and never
+            # drops it. Dropping requires ZOTERO_MCP_ALLOW_MODEL_RESET=1.
             try:
                 self.collection = self.client.get_or_create_collection(
                     name=self.collection_name,
                     embedding_function=self.embedding_function
                 )
+                self._check_model_record()
 
-                # ChromaDB may silently persist the old embedding function config.
-                # Check if the stored config matches what we want; if not, recreate.
-                stored_config = getattr(self.collection, 'metadata', {}) or {}
-                if not stored_config:
-                    # Try reading config from the collection's config_json_str
-                    try:
-                        import json as _json
-                        rows = self.client._sysdb.get_collections(name=self.collection_name)
-                        if rows:
-                            raw = getattr(rows[0], 'config_json_str', None) or '{}'
-                            cfg = _json.loads(raw)
-                            ef_cfg = cfg.get('embedding_function', {}).get('config', {})
-                            stored_model = ef_cfg.get('model_name', '')
-                            # Compare stored model with configured model
-                            configured_model = getattr(self.embedding_function, 'model_name', None)
-                            if stored_model and configured_model and stored_model != configured_model:
-                                logger.warning(
-                                    f"Stored embedding model '{stored_model}' differs from "
-                                    f"configured '{configured_model}'. Resetting collection."
-                                )
-                                self.client.delete_collection(name=self.collection_name)
-                                self.collection = self.client.create_collection(
-                                    name=self.collection_name,
-                                    embedding_function=self.embedding_function
-                                )
-                    except Exception:
-                        pass  # Best-effort check; proceed with existing collection
-
+            except EmbeddingModelMismatchError:
+                raise
             except Exception as e:
                 if "embedding function conflict" in str(e).lower():
-                    logger.warning(
-                        f"Embedding model changed to '{self.embedding_model}'. "
-                        "Resetting collection for rebuild."
-                    )
-                    self.client.delete_collection(name=self.collection_name)
-                    self.collection = self.client.create_collection(
-                        name=self.collection_name,
-                        embedding_function=self.embedding_function
+                    self._handle_model_mismatch(
+                        f"configured embedding provider '{self.embedding_model}' "
+                        f"conflicts with the persisted collection ({e})"
                     )
                 else:
                     raise
@@ -395,6 +377,66 @@ class ChromaClient:
                 "error": str(e)
             }
 
+    def _model_fingerprint(self) -> dict[str, str]:
+        model_name = (getattr(self.embedding_function, "model_name", None)
+                      or self.embedding_config.get("model_name") or "")
+        return {"embedding_model": str(self.embedding_model), "model_name": str(model_name)}
+
+    def _model_record_path(self) -> Path:
+        return Path(self.persist_directory) / MODEL_RECORD_FILE
+
+    def _read_model_records(self) -> dict[str, Any]:
+        path = self._model_record_path()
+        if not path.exists():
+            return {}
+        # An unreadable record must not be mistaken for "no record": fail loudly.
+        return json.loads(path.read_text())
+
+    def _write_model_record(self) -> None:
+        records = self._read_model_records()
+        records[self.collection_name] = self._model_fingerprint()
+        path = self._model_record_path()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n")
+        tmp.replace(path)
+
+    def _check_model_record(self) -> None:
+        recorded = self._read_model_records().get(self.collection_name)
+        current = self._model_fingerprint()
+        if recorded is None:
+            # First open under this check: the collection was built with the
+            # current settings (or is empty), so record them.
+            self._write_model_record()
+            logger.info(f"Recorded embedding model {current} for collection "
+                        f"'{self.collection_name}'")
+        elif recorded != current:
+            self._handle_model_mismatch(
+                f"collection was built with {recorded}, but the configured "
+                f"embedding model is {current}"
+            )
+
+    def _handle_model_mismatch(self, detail: str) -> None:
+        """Drop the collection only with explicit consent; otherwise fail closed."""
+        if os.getenv("ZOTERO_MCP_ALLOW_MODEL_RESET") == "1":
+            logger.warning(
+                f"{detail}. ZOTERO_MCP_ALLOW_MODEL_RESET=1 is set: resetting "
+                f"collection '{self.collection_name}' for a full rebuild."
+            )
+            self.client.delete_collection(name=self.collection_name)
+            self.collection = self.client.create_collection(
+                name=self.collection_name,
+                embedding_function=self.embedding_function
+            )
+            self._write_model_record()
+            return
+        raise EmbeddingModelMismatchError(
+            f"Refusing to open collection '{self.collection_name}': {detail}. "
+            "The index was left untouched. Restore the previous embedding "
+            "model settings in config.json, or, to discard the index and "
+            "re-embed the whole library with the new model, rerun with "
+            "ZOTERO_MCP_ALLOW_MODEL_RESET=1 (zotero-mcp update-db --force-rebuild)."
+        )
+
     def reset_collection(self) -> None:
         """Reset (clear) the collection."""
         try:
@@ -403,6 +445,7 @@ class ChromaClient:
                 name=self.collection_name,
                 embedding_function=self.embedding_function
             )
+            self._write_model_record()
             logger.info(f"Reset ChromaDB collection '{self.collection_name}'")
         except Exception as e:
             logger.error(f"Error resetting collection: {e}")

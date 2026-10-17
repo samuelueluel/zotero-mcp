@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Embedding-model changes fail closed instead of mixing or dropping vectors (Samuel fork):** the old start-up check read the collection's model from ChromaDB's internal `_sysdb`, which ChromaDB 1.x removed; the error was swallowed, so a changed `model_name` silently embedded queries and new documents with a different model than the stored vectors. Where a mismatch was caught (an embedding-function conflict), the collection was deleted. The client now records the provider and `model_name` per collection in `zotero-mcp-embedding-model.json` inside the persist directory (an existing index without a record adopts the current settings on first open), refuses to open a collection whose record differs with `EmbeddingModelMismatchError`, and leaves the data untouched. Discarding the index for a rebuild requires `ZOTERO_MCP_ALLOW_MODEL_RESET=1`. Changing only `base_url` is not a mismatch.
+
 ### Added
 
 - **Clickable deep-links and pre-formatted locators across PDF and retrieval tools (Samuel fork):**
