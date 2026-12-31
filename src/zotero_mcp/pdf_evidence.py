@@ -286,7 +286,7 @@ def find_literal_matches(
     ``max_chars``. A character cap can therefore reduce the returned count
     without changing ``total_matches`` or the complete matching-page summary.
     Matches whose clamped window is identical to one already returned keep
-    their accounting record but carry an empty excerpt and a
+    their accounting record but carry empty text and a
     ``duplicate_window`` marker instead of repeating the same text.
 
     Returned page locators are one-based PDF pages.  Character offsets are
@@ -370,7 +370,6 @@ def find_literal_matches(
                 "page": source_page + 1,
                 "page_index": source_page,
                 "text": excerpt,
-                "excerpt": excerpt,
                 "match_text": matched_text,
                 "match_char_start": found.start(),
                 "match_char_end": found.end(),
@@ -389,7 +388,6 @@ def find_literal_matches(
                 # same span). Keep per-match accounting and locators complete
                 # without repeating identical text.
                 record["text"] = ""
-                record["excerpt"] = ""
                 record["duplicate_window"] = True
             else:
                 emitted_windows.add(window_key)

@@ -104,6 +104,12 @@ def test_candidate_scope_deduplicates_retains_facets_and_sorts_by_positive_reran
     assert leader["max_positive_rerank"] == pytest.approx(3.0)
     assert len(leader["hits"]) == 2
     assert all(hit["evidence_id"].startswith("zr1:") for hit in leader["hits"])
+    # Hits point at their query instead of repeating its text.
+    assert all("query" not in hit for hit in leader["hits"])
+    assert [result["query_facets"][hit["facet_index"]]["query"] for hit in leader["hits"]] == [
+        "facet one",
+        "facet two",
+    ]
     assert calls[0][5] == {ITEM, OTHER}
 
 
@@ -326,6 +332,109 @@ def test_candidate_scope_input_bounds_and_duplicate_facets():
         CandidateScopeRequest(collection_key=COLLECTION, query_facets=["same", "SAME"])
     with pytest.raises(ValidationError):
         CandidateScopeRequest(collection_key=COLLECTION, query_facets=[str(i) for i in range(5)])
+
+
+def _scope(searcher, **request):
+    return CandidateScopeService(
+        CandidateScopeDependencies(
+            inventory_reader=lambda key, subcollections: _inventory(),
+            semantic_searcher=searcher,
+        )
+    ).build(CandidateScopeRequest(collection_key=COLLECTION, query_facets=["facet"], **request))
+
+
+def test_candidate_scope_lists_titles_no_facet_returned():
+    """Regression (2026-12-31 vacant-homes run): four facets missed a relevant
+    paper and the default response gave no sign that it existed."""
+    result = _scope(lambda *args: {"results": [_hit(ITEM, "First", rerank=1.0, chunk=1)]})
+
+    assert result["unsurfaced_count"] == 1
+    assert result["unsurfaced_titles"] == [f"{OTHER} (2024) Second"]
+    assert "inventory" not in result
+
+
+def test_candidate_scope_unsurfaced_titles_are_bounded_and_not_repeated_with_inventory():
+    bounded = _scope(lambda *args: {"results": []}, inventory_limit=1)
+    assert bounded["unsurfaced_count"] == 2
+    assert len(bounded["unsurfaced_titles"]) == 1
+
+    full = _scope(lambda *args: {"results": []}, include_inventory=True)
+    assert full["unsurfaced_count"] == 2
+    assert "unsurfaced_titles" not in full
+    assert len(full["inventory"]) == 2
+
+
+def test_candidate_scope_keeps_reliability_and_states_paper_warning_once():
+    def hit(chunk, status):
+        return {
+            **_hit(ITEM, "First", rerank=1.0, chunk=chunk),
+            "reliability": {
+                "block_status": status,
+                "requires_pdf_check": status != "verified",
+                "pdf_pages": "4",
+                "check_pages": "",
+                "item_level": "warn",
+                "item_warning": "1 of 2 tables unresolved",
+                "attachment_key": "ATTACH01",
+            },
+        }
+
+    result = _scope(
+        lambda *args: {
+            "results": [
+                hit(1, "verified"),
+                hit(2, "unresolved"),
+                _hit(OTHER, "Second", rerank=0.5, chunk=1),
+            ]
+        }
+    )
+    flagged, plain = result["candidates"]
+    assert flagged["reliability"] == {
+        "item_level": "warn",
+        "item_warning": "1 of 2 tables unresolved",
+        "attachment_key": "ATTACH01",
+    }
+    assert [h["reliability"]["block_status"] for h in flagged["hits"]] == ["verified", "unresolved"]
+    assert flagged["hits"][1]["reliability"]["requires_pdf_check"] is True
+    assert all("item_warning" not in h["reliability"] for h in flagged["hits"])
+    # A hit without a sidecar has no reliability record; none is invented.
+    assert "reliability" not in plain
+    assert "reliability" not in plain["hits"][0]
+
+
+def test_research_adapters_name_the_rejected_field_and_rule():
+    ctx = DummyContext()
+
+    def message(raw):
+        error = json.loads(raw)["error"]
+        assert error["code"] == "INVALID_INPUT"
+        return error["message"]
+
+    scope = message(
+        research_tool.build_candidate_scope(
+            collection_key=COLLECTION, query_facets=["facet"], limit_per_facet=20, ctx=ctx
+        )
+    )
+    assert "limit_per_facet" in scope and "12" in scope
+
+    evidence = message(
+        research_tool.collect_result_evidence(
+            requests=[{"item_key": ITEM, "sidecar_queries": ["a", "b", "c"]}], ctx=ctx
+        )
+    )
+    assert "sidecar_queries" in evidence
+
+    card = _comparison_card(ITEM)
+    card["results"][0]["evidence_ids"] = [ITEM]
+    manifest = message(
+        research_tool.validate_comparison_manifest(
+            {"frozen_item_keys": [ITEM], "cards": [card]}, ctx=ctx
+        )
+    )
+    assert "evidence_ids" in manifest and "route-prefixed" in manifest
+
+    bundle = message(research_tool.validate_evidence_bundle(claims=[], evidence=[], ctx=ctx))
+    assert "claims" in bundle
 
 
 def test_build_candidate_scope_adapter_parses_json_and_preserves_request(monkeypatch):

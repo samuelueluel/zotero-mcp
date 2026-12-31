@@ -26,6 +26,7 @@ MAX_QUERY_CHARS = 500
 MAX_RESULTS_PER_FACET = 12
 MAX_INVENTORY_ROWS = 500
 MAX_PREVIEW_CHARS = 600
+MAX_UNSURFACED_TITLE_CHARS = 200
 
 # Compact evidence mode caps each route read at this many characters instead
 # of max_chars_per_route, trading window size for breadth.
@@ -118,6 +119,14 @@ def compact_inventory_item(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _unsurfaced_line(row: Mapping[str, Any]) -> str:
+    """One short identity line for an item that no search facet returned."""
+
+    year = re.search(r"\d{4}", str(row.get("date") or ""))
+    title = " ".join(str(row.get("title") or "Untitled").split())
+    return f"{row['item_key']} ({year.group(0) if year else 'n.d.'}) {title[:MAX_UNSURFACED_TITLE_CHARS]}"
+
+
 def _candidate_metadata(
     result: Mapping[str, Any],
     inventory_by_key: Mapping[str, Mapping[str, Any]],
@@ -141,11 +150,26 @@ def _candidate_metadata(
     return compact
 
 
+# Paper-level reliability fields are the same on every hit of one item, so a
+# candidate carries them once and its hits keep only the block-level fields.
+_PAPER_RELIABILITY_FIELDS = ("item_level", "item_warning", "attachment_key")
+
+
+def _paper_reliability(result: Mapping[str, Any]) -> dict[str, Any] | None:
+    reliability = result.get("reliability")
+    if not isinstance(reliability, Mapping):
+        return None
+    return {
+        name: reliability[name]
+        for name in _PAPER_RELIABILITY_FIELDS
+        if reliability.get(name)
+    }
+
+
 def _hit_record(
     result: Mapping[str, Any],
     *,
     facet_index: int,
-    query: str,
     rank: int,
 ) -> dict[str, Any]:
     rerank = result.get("rerank_score")
@@ -168,9 +192,9 @@ def _hit_record(
     ):
         if result.get(name) is not None:
             location[name] = result[name]
-    return {
+    # facet_index points at query_facets, which holds the query text once.
+    record = {
         "facet_index": facet_index,
-        "query": query,
         "rank": rank,
         "relevance": relevance_value,
         "rerank": rerank_value,
@@ -185,6 +209,14 @@ def _hit_record(
         "preview": preview,
         "preview_truncated": bool(result.get("preview_truncated")),
     }
+    reliability = result.get("reliability")
+    if isinstance(reliability, Mapping):
+        record["reliability"] = {
+            name: value
+            for name, value in reliability.items()
+            if name not in _PAPER_RELIABILITY_FIELDS
+        }
+    return record
 
 
 class CandidateScopeService:
@@ -262,11 +294,12 @@ class CandidateScopeService:
                         "hits": [],
                     },
                 )
+                if paper_reliability := _paper_reliability(row):
+                    candidate.setdefault("reliability", paper_reliability)
                 candidate["hits"].append(
                     _hit_record(
                         row,
                         facet_index=facet_index,
-                        query=query,
                         rank=rank,
                     )
                 )
@@ -301,6 +334,7 @@ class CandidateScopeService:
 
         inventory_limit = request.inventory_limit
         returned_inventory = inventory[:inventory_limit]
+        unsurfaced = [row for row in inventory if row["item_key"] not in candidates]
         payload: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "ok": True,
@@ -319,6 +353,7 @@ class CandidateScopeService:
             "candidates": candidate_rows,
             "scope_leak_count": len(scope_leaks),
             "scope_leaks": scope_leaks[:20],
+            "unsurfaced_count": len(unsurfaced),
             "note": (
                 "Candidates are discovery results, not substantive inclusion decisions. "
                 "Positive rerank eligibility does not establish support or causality."
@@ -326,9 +361,15 @@ class CandidateScopeService:
         }
         # The full inventory is opt-in: scope.inventory_* fields always describe
         # inventory coverage, but the row array ships only when requested so the
-        # default response stays compact for large collections.
+        # default response stays compact for large collections. Without it, the
+        # items no facet returned are listed by title only, so a missed paper is
+        # visible; candidates are not repeated.
         if request.include_inventory:
             payload["inventory"] = returned_inventory
+        else:
+            payload["unsurfaced_titles"] = [
+                _unsurfaced_line(row) for row in unsurfaced[:inventory_limit]
+            ]
         return payload
 
 

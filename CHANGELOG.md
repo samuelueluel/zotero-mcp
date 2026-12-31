@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`build_candidate_scope` keeps sidecar reliability (Samuel fork):** semantic search computed a `reliability` record for each hit, but the candidate artifact dropped it, so discovery lists could not carry a paper's `item_warning` forward. Candidates now carry the paper-level fields once and each hit carries its block-level fields.
+
+- **Research-tool input errors name the rejected field and rule (Samuel fork):** `build_candidate_scope`, `collect_result_evidence`, `validate_comparison_manifest`, and `validate_evidence_bundle` returned only "failed schema validation", which also hid the evidence-ID guidance written for comparison manifests. The message now lists up to five fields with the rule each one broke.
+
+- **`find_in_pdf` ships each window once (Samuel fork):** every match repeated its window as both `text` and `excerpt`, so responses carried twice the text that `max_chars` allows. `collect_result_evidence` inherited the copy, and its budget trimmed only `text`, so passages reported as cut still shipped. The `excerpt` copy is removed; `text` is unchanged.
+
+- **`build_candidate_scope` shows what its facets missed (Samuel fork):** the default response lists the collection items no facet returned as short `unsurfaced_titles` lines, bounded by `inventory_limit`. The full inventory stays opt-in and replaces the list. Hits no longer repeat their query text; `facet_index` points at it in `query_facets`.
+
 - **Embedding-model changes fail closed instead of mixing or dropping vectors (Samuel fork):** the old start-up check read the collection's model from ChromaDB's internal `_sysdb`, which ChromaDB 1.x removed; the error was swallowed, so a changed `model_name` silently embedded queries and new documents with a different model than the stored vectors. Where a mismatch was caught (an embedding-function conflict), the collection was deleted. The client now records the provider and `model_name` per collection in `zotero-mcp-embedding-model.json` inside the persist directory (an existing index without a record adopts the current settings on first open), refuses to open a collection whose record differs with `EmbeddingModelMismatchError`, and leaves the data untouched. Discarding the index for a rebuild requires `ZOTERO_MCP_ALLOW_MODEL_RESET=1`. Changing only `base_url` is not a mismatch.
 
 ### Added

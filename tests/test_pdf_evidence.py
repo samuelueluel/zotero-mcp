@@ -418,6 +418,7 @@ def test_find_literal_matches_deduplicates_identical_clamped_windows():
     assert len(windows) == 1
     for duplicate in result["matches"][1:]:
         assert duplicate["text"] == ""
-        assert duplicate["excerpt"] == ""
         assert duplicate["duplicate_window"] is True
     assert result["source_chars_returned"] == len(first["text"])
+    # The window text ships once per match, so the budget describes real output.
+    assert all("excerpt" not in match for match in result["matches"])

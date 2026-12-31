@@ -18,8 +18,7 @@ Build one collection-scoped discovery artifact from a bounded set of agent-suppl
 - `include_subcollections`: Include descendant collections; default true.
 - `filters`: Optional semantic metadata filters, supplied as an object or JSON string.
 - `inventory_limit`: Maximum inventory rows returned; 1–500, default 250. The tool still scans the complete collection scope internally.
-- `include_inventory`: Include the full compact inventory array in the response; default false. The `scope.inventory_*` fields always describe inventory coverage, so the default response stays compact for large collections. Pass true when the caller needs row-level identity metadata.
-- `filters`: Optional semantic metadata filters, supplied as an object or JSON string.
+- `include_inventory`: Include the full compact inventory array in the response; default false. The `scope.inventory_*` fields always describe inventory coverage, so the default response stays compact for large collections. Pass true when the caller needs row-level identity metadata; it replaces `unsurfaced_titles`.
 
 ### Deterministic behavior
 
@@ -39,10 +38,12 @@ The JSON artifact contains:
 
 - `schema_version`
 - verified collection scope and member count
-- inventory completeness and bounded inventory rows
+- inventory completeness, and bounded inventory rows when requested
+- `unsurfaced_count` and, unless the inventory was requested, `unsurfaced_titles`: one `KEY (year) title` line for each collection item that no facet returned, up to `inventory_limit`. `filters` do not apply to this list. A title can prompt an exact-item check; it never establishes eligibility.
 - exact query facets and limits
 - deduplicated candidates
-- per-candidate metadata and per-facet evidence handles
+- per-candidate metadata and per-facet evidence handles; each hit's `facet_index` points at its entry in `query_facets`, which holds the query text
+- sidecar `reliability`: paper-level `item_level`, `item_warning`, and `attachment_key` once per candidate; block-level `block_status`, `requires_pdf_check`, `pdf_pages`, and `check_pages` on each hit
 - scope-leak count and warnings
 
 A deterministic `direct_support_eligible` field may report whether a hit has positive raw rerank and is not a bibliography chunk. It is not a substantive inclusion decision.

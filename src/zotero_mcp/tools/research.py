@@ -45,6 +45,19 @@ def _json_error(code: str, message: str) -> str:
     )
 
 
+def _validation_message(label: str, exc: ValidationError) -> str:
+    """Name each rejected field and its rule, so the caller can fix the call."""
+
+    errors = exc.errors(include_url=False, include_context=False, include_input=False)
+    details = [
+        f"{'.'.join(str(part) for part in error['loc']) or 'request'}: {error['msg']}"
+        for error in errors[:5]
+    ]
+    if len(errors) > 5:
+        details.append(f"and {len(errors) - 5} more")
+    return f"{label} input failed schema validation: {'; '.join(details)}"
+
+
 def _parse_json_list(value: list[str] | str, field: str) -> list[str]:
     if isinstance(value, str):
         try:
@@ -205,8 +218,10 @@ def _make_semantic_searcher():
         "Build one bounded collection-scoped paper-discovery artifact from 1–4 agent-supplied semantic "
         "query facets. Verifies and inventories the collection, includes subcollections by default, "
         "runs only the supplied searches, deduplicates parent items, preserves evidence IDs and raw "
-        "rerank scores, and rejects out-of-scope hits. Returns compact JSON; candidates are not substantive "
-        "inclusion decisions. Does not update the index or synthesize findings."
+        "rerank scores, and rejects out-of-scope hits. limit_per_facet is 1–12. Candidates carry sidecar "
+        "reliability and any item_warning. unsurfaced_titles lists the collection items no facet returned "
+        "(include_inventory=true ships full rows instead). Returns compact JSON; candidates are not "
+        "substantive inclusion decisions. Does not update the index or synthesize findings."
     ),
 )
 @with_zotero_api_lock
@@ -240,8 +255,8 @@ def build_candidate_scope(
             )
         ).build(parsed)
         return json.dumps(response, ensure_ascii=False, sort_keys=True)
-    except ValidationError:
-        message = "candidate-scope input failed schema validation"
+    except ValidationError as exc:
+        message = _validation_message("candidate-scope", exc)
     except Exception as exc:
         message = str(exc)[:1000]
     try:
@@ -568,8 +583,8 @@ def collect_result_evidence(
             )
         ).collect(parsed)
         return json.dumps(response, ensure_ascii=False, sort_keys=True)
-    except ValidationError:
-        message = "result-evidence input failed schema validation"
+    except ValidationError as exc:
+        message = _validation_message("result-evidence", exc)
     except Exception as exc:
         message = str(exc)[:1000]
     try:
@@ -630,8 +645,8 @@ def validate_comparison_manifest(
         )
         response = ComparisonManifestValidator().validate(parsed)
         return json.dumps(response, ensure_ascii=False, sort_keys=True)
-    except ValidationError:
-        message = "comparison-manifest input failed schema validation"
+    except ValidationError as exc:
+        message = _validation_message("comparison-manifest", exc)
     except Exception as exc:
         message = str(exc)[:1000]
     try:
@@ -673,8 +688,8 @@ def validate_evidence_bundle(
         )
         response = EvidenceBundleValidator().validate(parsed)
         return json.dumps(response, ensure_ascii=False, sort_keys=True)
-    except ValidationError:
-        message = "evidence-bundle input failed schema validation"
+    except ValidationError as exc:
+        message = _validation_message("evidence-bundle", exc)
     except Exception as exc:
         message = str(exc)[:1000]
     try:

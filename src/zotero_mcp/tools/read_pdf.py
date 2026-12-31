@@ -380,7 +380,7 @@ def _parse_region_argument(region: list[float] | str | None) -> list[float] | No
         "match accounting plus complete/partial/no-usable-text coverage. offset paginates matching "
         "windows; match_pages and omitted_match_pages expose later matching pages even when excerpts "
         "are capped. Identical clamped windows are returned once: later matches in the same window "
-        "carry empty excerpts and duplicate_window=true. max_matches is 1–10; max_chars is 256–16000; "
+        "carry empty text and duplicate_window=true. max_matches is 1–10; max_chars is 256–16000; "
         "a range over 50 pages is rejected."
     ),
 )
